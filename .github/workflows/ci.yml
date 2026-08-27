@@ -1,0 +1,86 @@
+name: Android CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Detect Android project
+        id: project
+        shell: bash
+        run: |
+          if [[ -f settings.gradle.kts || -f settings.gradle ]]; then
+            echo "android=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "android=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Bootstrap repository validation
+        if: steps.project.outputs.android != 'true'
+        shell: bash
+        run: |
+          test -f README.md
+          test -f AGENTS.md
+          test -f agent/BUILD_APP.md
+          test -f docs/ARCHITECTURE.md
+          test -f docs/CI_CD.md
+          echo "Android project has not been scaffolded yet; repository bootstrap is valid."
+
+      - name: Set up JDK 17
+        if: steps.project.outputs.android == 'true'
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        if: steps.project.outputs.android == 'true'
+        uses: android-actions/setup-android@v4
+
+      - name: Set up Gradle 9.5.0
+        if: steps.project.outputs.android == 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.0'
+
+      - name: Environment diagnostics
+        if: steps.project.outputs.android == 'true'
+        shell: bash
+        run: |
+          java -version
+          gradle --version
+          sdkmanager --version || true
+
+      - name: Lint, unit test, and assemble debug
+        if: steps.project.outputs.android == 'true'
+        shell: bash
+        run: gradle --no-daemon --stacktrace lint testDebugUnitTest assembleDebug
+
+      - name: Upload debug APK and reports
+        if: always() && steps.project.outputs.android == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-ci-${{ github.sha }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            **/build/outputs/apk/debug/*.apk
+            **/build/reports/**
+            **/build/test-results/**

@@ -1,0 +1,122 @@
+name: Android CD
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Detect Android project
+        id: project
+        shell: bash
+        run: |
+          if [[ -f settings.gradle.kts || -f settings.gradle ]]; then
+            echo "android=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "android=false" >> "$GITHUB_OUTPUT"
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::error::A version tag cannot be released before the Android project exists."
+              exit 1
+            fi
+            echo "No Android project yet; snapshot delivery is skipped during repository bootstrap."
+          fi
+
+      - name: Set up JDK 17
+        if: steps.project.outputs.android == 'true'
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        if: steps.project.outputs.android == 'true'
+        uses: android-actions/setup-android@v4
+
+      - name: Set up Gradle 9.5.0
+        if: steps.project.outputs.android == 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.0'
+
+      - name: Main snapshot validation and build
+        if: steps.project.outputs.android == 'true' && !startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: gradle --no-daemon --stacktrace lint testDebugUnitTest assembleDebug
+
+      - name: Upload main snapshot APK
+        if: steps.project.outputs.android == 'true' && !startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: main-snapshot-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 30
+          path: '**/build/outputs/apk/debug/*.apk'
+
+      - name: Validate release signing secrets
+        if: steps.project.outputs.android == 'true' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing required release secret: $name"
+              missing=1
+            fi
+          done
+          [[ "$missing" -eq 0 ]] || exit 1
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Release validation and build
+        if: steps.project.outputs.android == 'true' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle --no-daemon --stacktrace lint testDebugUnitTest assembleRelease bundleRelease
+
+      - name: Upload release build artifacts
+        if: steps.project.outputs.android == 'true' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ github.ref_name }}
+          if-no-files-found: error
+          retention-days: 90
+          path: |
+            **/build/outputs/apk/release/*.apk
+            **/build/outputs/bundle/release/*.aab
+
+      - name: Publish GitHub Release
+        if: steps.project.outputs.android == 'true' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mapfile -t files < <(find . -type f \( -path '*/build/outputs/apk/release/*.apk' -o -path '*/build/outputs/bundle/release/*.aab' \))
+          if [[ "${#files[@]}" -eq 0 ]]; then
+            echo "::error::No release APK/AAB files found."
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --generate-notes --verify-tag
