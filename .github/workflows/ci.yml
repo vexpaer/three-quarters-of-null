@@ -20,7 +20,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
       - name: Detect Android project
         id: project
@@ -45,7 +45,7 @@ jobs:
 
       - name: Set up JDK 17
         if: steps.project.outputs.android == 'true'
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
@@ -54,11 +54,11 @@ jobs:
         if: steps.project.outputs.android == 'true'
         uses: android-actions/setup-android@v4
 
-      - name: Set up Gradle 9.5.0
+      - name: Set up Gradle 8.12
         if: steps.project.outputs.android == 'true'
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '9.5.0'
+          gradle-version: '8.12'
 
       - name: Environment diagnostics
         if: steps.project.outputs.android == 'true'
